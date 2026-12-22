@@ -292,6 +292,63 @@ void mp_set_steps_to_runtime_position()
 
 
 /***********************************************************************************
+ * mp_rebase_steps() - keep step counts small enough for a 32-bit float to hold exactly
+ *
+ *  ////## The step counts in mr (target, position, commanded, encoder) are absolute counts
+ *  held as floats, and each segment's travel is the difference of two of them. A float names
+ *  every step only up to 2^24 (16.7 million). A linear axis never gets near that, but a rotary
+ *  axis that keeps turning one way does: at 35 million steps a segment that should be 2.8
+ *  steps comes out as 0 or 4, and motion is rough. Setting the position (G28.3) does not help,
+ *  because the count is of steps actually run since power-up.
+ *
+ *  So once a motor's count passes STEP_REBASE_LIMIT the same whole number of steps is taken
+ *  out of every place that count is held:
+ *     - the four step vectors in BOTH runtimes (the one not running is picked up again, as
+ *       is, when a feedhold ends - it must not be left behind)
+ *     - the encoder count as read (en_rebase_encoder)
+ *     - the kinematics offset, so the next target computed comes out smaller by the same amount
+ *  Every difference between these (travel, following error) is unchanged, so nothing moves and
+ *  no step is gained or lost. Called once per segment, after that segment's differences have
+ *  been taken; the cost when there is nothing to do is one compare per motor.
+ *
+ *  If the kinematics cannot shift its offset (rebase_steps() returns false) nothing is done.
+ */
+
+void mp_rebase_steps()
+{
+    float step_shift[MOTORS];
+    bool needed = false;
+
+    for (uint8_t m=0; m<MOTORS; m++) {
+        step_shift[m] = 0;
+        if (fabs(mr->target_steps[m]) > STEP_REBASE_LIMIT) {
+            step_shift[m] = (float)((int32_t)mr->target_steps[m]);  // whole steps only
+            needed = true;
+        }
+    }
+    if (!needed) {
+        return;
+    }
+    if (!kn->rebase_steps(step_shift)) {
+        return;                                                     // these kinematics do not support it
+    }
+    for (uint8_t m=0; m<MOTORS; m++) {
+        if (fp_ZERO(step_shift[m])) {
+            continue;
+        }
+        en_rebase_encoder(m, (int32_t)step_shift[m]);
+        mr1.target_steps[m]    -= step_shift[m];
+        mr1.position_steps[m]  -= step_shift[m];
+        mr1.commanded_steps[m] -= step_shift[m];
+        mr1.encoder_steps[m]   -= step_shift[m];
+        mr2.target_steps[m]    -= step_shift[m];
+        mr2.position_steps[m]  -= step_shift[m];
+        mr2.commanded_steps[m] -= step_shift[m];
+        mr2.encoder_steps[m]   -= step_shift[m];
+    }
+}
+
+/***********************************************************************************
  * mp_set_target_steps() - set target steps and prep the steppers
  *
  *  This function used to be a portion of _exec_aline_segment().
@@ -318,6 +375,7 @@ stat_t mp_set_target_steps(const float target_steps[MOTORS])
         mr->encoder_steps[m] = en_read_encoder(m);           // get current encoder position (time aligns to commanded_steps)
         mr->following_error[m] = mr->encoder_steps[m] - mr->commanded_steps[m];
     }
+    mp_rebase_steps();          ////## keep the step counts small enough to stay exact (after the differences are taken)
 
     return st_prep_line(mr->segment_velocity, mr->target_velocity, mp_travel_steps, mr->following_error, mr->segment_time);
 }
@@ -339,6 +397,7 @@ stat_t mp_set_target_steps(const float target_steps[MOTORS], const float start_v
         mr->encoder_steps[m] = en_read_encoder(m);           // get current encoder position (time aligns to commanded_steps)
         mr->following_error[m] = mr->encoder_steps[m] - mr->commanded_steps[m];
     }
+    mp_rebase_steps();          ////## keep the step counts small enough to stay exact (after the differences are taken)
 
     return st_prep_line(start_velocities, end_velocities, mp_travel_steps, mr->following_error, mr->segment_time);
 }

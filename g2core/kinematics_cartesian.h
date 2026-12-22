@@ -148,6 +148,15 @@ struct CartesianKinematics : KinematicsBase<axes, motors> {
             motor_offset[motor] = step_position[motor] - (position[joint] * steps_per_unit[motor]);
         }
     }
+
+    ////## steps[motor] = (target[joint] * steps_per_unit[motor]) + motor_offset[motor], so taking
+    //  whole steps out of the offset takes them out of every step count computed from here on
+    bool rebase_steps(const float step_shift[motors]) override {
+        for (uint8_t motor = 0; motor < motors; motor++) {
+            motor_offset[motor] -= step_shift[motor];
+        }
+        return true;
+    }
 };
 
 

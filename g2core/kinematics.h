@@ -75,6 +75,12 @@ struct KinematicsBase {
 
     // sync any external sensors with the current step position
     virtual void sync_encoders(const float step_position[motors], const float position[axes]);
+
+    ////## Take step_shift[motor] (whole steps) out of the step count of each motor: after this
+    //  inverse_kinematics() must return steps[motor] smaller by that amount for the same target.
+    //  No position changes. Return false if the kinematics cannot do it (nothing is rebased then).
+    //  See mp_rebase_steps().
+    virtual bool rebase_steps(const float step_shift[motors]) { return false; }
 };
 
 extern KinematicsBase<AXES, MOTORS> *kn;

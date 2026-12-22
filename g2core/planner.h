@@ -245,6 +245,12 @@ typedef enum {                      // code blocks for planning and trapezoid ge
 #ifndef MIN_SEGMENT_MS                                  // boards can override this value in hardware.h
 #define MIN_SEGMENT_MS              ((float)0.75)       // minimum segment milliseconds
 #endif
+////## Step count (per motor) past which the count is rebased toward zero - see mp_rebase_steps().
+//    2^20: a 32-bit float still resolves 1/16 step here. No ShopBot linear axis gets this far.
+#ifndef STEP_REBASE_LIMIT
+#define STEP_REBASE_LIMIT           ((float)1048576.0)
+#endif
+
 #define NOM_SEGMENT_MS              ((float)MIN_SEGMENT_MS*2.0)        // nominal segment ms (at LEAST MIN_SEGMENT_MS * 2)
 #define MIN_BLOCK_MS                ((float)MIN_SEGMENT_MS*2.0)        // minimum block (whole move) milliseconds
 #define BLOCK_TIMEOUT_MS            ((float)30.0)       // MS before deciding there are no new blocks arriving
@@ -592,6 +598,7 @@ void mp_halt_runtime(void);
 void mp_set_planner_position(uint8_t axis, const float position);
 void mp_set_runtime_position(uint8_t axis, const float position);
 void mp_set_steps_to_runtime_position(void);
+void mp_rebase_steps(void) HOT_FUNC;
 stat_t mp_set_target_steps(const float target_steps[]) HOT_FUNC;
 stat_t mp_set_target_steps(const float target_steps[MOTORS], const float start_velocities[MOTORS], const float end_velocities[MOTORS], const float segment_time) HOT_FUNC;
 

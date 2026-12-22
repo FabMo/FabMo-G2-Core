@@ -74,7 +74,10 @@ stat_t encoder_test_assertions() {
  *	position except if the machine is at zero.
  */
 
-void en_set_encoder_steps(uint8_t motor, float steps) { en.en[motor].encoder_steps = (int32_t)round(steps); }
+void en_set_encoder_steps(uint8_t motor, float steps) {
+    en.en[motor].encoder_steps = (int32_t)round(steps);
+    en.en[motor].steps_rebased = 0;
+}
 
 /*
  * en_read_encoder()
@@ -86,7 +89,31 @@ void en_set_encoder_steps(uint8_t motor, float steps) { en.en[motor].encoder_ste
  *	that segment are complete.
  */
 
-float en_read_encoder(uint8_t motor) { return ((float)en.en[motor].encoder_steps); }
+////## The count is read less whatever has been rebased out of it (en_rebase_encoder), so the
+////    float handed to the planner stays small enough to be exact. The subtraction is done
+////    unsigned so that it stays right even if the raw 32-bit count wraps.
+static inline int32_t _encoder_count(uint8_t motor) {
+    return ((int32_t)((uint32_t)en.en[motor].encoder_steps - (uint32_t)en.en[motor].steps_rebased));
+}
+
+float en_read_encoder(uint8_t motor) { return ((float)_encoder_count(motor)); }
+
+/*
+ * en_rebase_encoder() - take a whole number of steps out of the encoder count as read
+ *
+ *  ////## Step counts are handed around the planner as 32-bit floats, which can only name
+ *  every step up to 2^24. An axis that keeps turning one way (a rotary axis) runs past that:
+ *  each segment then moves a few steps too many or too few and motion turns rough. So when
+ *  a motor's count gets large the planner subtracts the same whole number of steps from
+ *  every place the count is held (see mp_rebase_steps). Here that is done by moving the
+ *  point the count is read from. The raw count itself belongs to the stepper interrupt and
+ *  is not touched, so there is nothing to race with.
+ *
+ *  Nothing moves and no step is gained or lost: only the number changes.
+ */
+void en_rebase_encoder(uint8_t motor, int32_t steps) {
+    en.en[motor].steps_rebased = (int32_t)((uint32_t)en.en[motor].steps_rebased + (uint32_t)steps);
+}
 
 /*
  * en_take_encoder_snapshot()
@@ -102,7 +129,8 @@ float en_read_encoder(uint8_t motor) { return ((float)en.en[motor].encoder_steps
  *  forward kinematics, depending on your use. See probe cycle for example.
  */
 void en_take_encoder_snapshot() {
-    for (uint8_t m = 0; m < MOTORS; m++) { en.snapshot[m] = en.en[m].encoder_steps + en.en[m].steps_run; }
+    ////## same count the planner sees (less anything rebased out), plus steps not yet accumulated
+    for (uint8_t m = 0; m < MOTORS; m++) { en.snapshot[m] = _encoder_count(m) + en.en[m].steps_run; }
 
     /* loop unrolled version for faster execution
         en.snapshot[MOTOR_1] = en.en[MOTOR_1].encoder_steps + en.en[MOTOR_1].steps_run;
