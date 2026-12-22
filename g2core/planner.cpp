@@ -292,6 +292,58 @@ void mp_set_steps_to_runtime_position()
 
 
 /***********************************************************************************
+ * mp_rollover_planner()         - renumber the planner position of a rotary axis
+ * mp_rollover_runtime()         - renumber the runtime position as the block carrying it starts
+ * mp_runtime_to_planner_frame() - express a runtime position in the planner's numbering
+ *
+ *  ////## The planner and runtime halves of rotary roll-over. See "Rotary roll-over" in
+ *  canonical_machine.cpp for what it is for and the rules it keeps.
+ *
+ *  mp_rollover_planner() is called by the canonical machine as a move comes in: the planner
+ *  position comes down by shift (whole turns, in degrees) and the shift is held as pending
+ *  until mp_aline() queues a block to carry it.
+ *
+ *  mp_rollover_runtime() is called with a block as it starts to run. The runtime position
+ *  comes down by the block's shift, the shift is added to mr->rollover so that the position
+ *  as reported does not change, and the kinematics are told so the motors stay exactly where
+ *  they are. The block's shift is zeroed as it is applied: a block is set up again after a
+ *  feedhold, and must not shift twice. It is also called when a block is discarded, so a
+ *  shift is never lost with a block that did not get to start.
+ *
+ *  mp_runtime_to_planner_frame() - the runtime lags the planner by the shifts still waiting
+ *  in the queue, so a runtime position copied into the planner has to be brought forward by
+ *  the difference. (No difference, and no change, unless a shift is waiting.)
+ */
+
+void mp_rollover_planner(const uint8_t axis, const float shift)
+{
+    mp->position[axis] -= shift;
+    mp->rollover_pending[axis] += shift;
+}
+
+void mp_rollover_runtime(mpBuf_t *bf)
+{
+    for (uint8_t axis = AXIS_A; axis <= AXIS_C; axis++) {
+        float shift = bf->rollover[axis];
+        if (fp_ZERO(shift)) {
+            continue;
+        }
+        bf->rollover[axis] = 0;
+        mr->position[axis] -= shift;
+        mr->rollover[axis] += shift;
+        // target_steps is where the last segment left the motors: the step count for mr->position
+        kn->rollover_joint(axis, mr->position[axis], mr->target_steps);
+    }
+}
+
+void mp_runtime_to_planner_frame(float position[])
+{
+    for (uint8_t axis = AXIS_A; axis <= AXIS_C; axis++) {
+        position[axis] += (mr->rollover[axis] - cm->rollover[axis]);
+    }
+}
+
+/***********************************************************************************
  * mp_rebase_steps() - keep step counts small enough for a 32-bit float to hold exactly
  *
  *  ////## The step counts in mr (target, position, commanded, encoder) are absolute counts
@@ -983,6 +1035,7 @@ bool mp_free_run_buffer()           // EMPTY current run buffer & advance to the
 
     _audit_buffers();               // DIAGNOSTIC audit for buffer chain integrity (only runs in DEBUG mode)
     q->r = q->r->nx;                // advance to next run buffer first...
+    mp_rollover_runtime(r_now);     ////## a roll-over this block was carrying and never applied must not be lost with it
     _clear_buffer(r_now);           // ... then clear out the old buffer (& set MP_BUFFER_EMPTY)
 //    r_now->buffer_state = MP_BUFFER_EMPTY; //... then mark the buffer empty while preserving content for debug inspection
     q->buffers_available++;

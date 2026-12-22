@@ -151,6 +151,22 @@ struct CartesianKinematics : KinematicsBase<axes, motors> {
 
     ////## steps[motor] = (target[joint] * steps_per_unit[motor]) + motor_offset[motor], so taking
     //  whole steps out of the offset takes them out of every step count computed from here on
+    ////## Re-derive the offset of each motor on the joint from the steps it is actually at, as
+    //  sync_encoders() does, so the step position carries straight on. (Adding
+    //  shift * steps_per_unit to the offset instead would round the same way every time and
+    //  slowly walk the axis off; recomputing the steps from the old position would be a step or
+    //  two out when the old position was a large number - which is when this matters most.)
+    bool supports_rollover() override { return true; }
+    void rollover_joint(const uint8_t joint, const float new_position, const float step_position[motors]) override {
+        for (uint8_t motor = 0; motor < motors; motor++) {
+            if (motor_map[motor] != joint) {
+                continue;
+            }
+            motor_offset[motor] = step_position[motor] - (new_position * steps_per_unit[motor]);
+        }
+        joint_position[joint] = new_position;
+    }
+
     bool rebase_steps(const float step_shift[motors]) override {
         for (uint8_t motor = 0; motor < motors; motor++) {
             motor_offset[motor] -= step_shift[motor];

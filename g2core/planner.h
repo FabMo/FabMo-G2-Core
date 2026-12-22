@@ -383,6 +383,9 @@ struct mpBuf_t { // mpBuf_t
     float sqrt_j;                       // sqrt(jM) used for planning (computed and cached)
     float q_recip_2_sqrt_j;             // (q/(2 sqrt(jM))) where q = (sqrt(10)/(3^(1/4))), used in length computations (computed and cached)
 
+    float rollover[AXES];               ////## degrees (whole turns) to take out of the runtime position of a rotary
+                                        //    axis as this block starts - see "Rotary roll-over" in canonical_machine.cpp
+
     GCodeState_t gm;                    // Gcode model state - passed from model, used by planner and runtime
 
     // clears the above structure
@@ -408,6 +411,7 @@ struct mpBuf_t { // mpBuf_t
             junction_unit[i] = 0;
             junction_length_since = 0;
             axis_flags[i] = 0;
+            rollover[i] = 0;
         }
         plannable = false;
         length = 0.0;
@@ -470,6 +474,7 @@ typedef struct mpPlannerRuntime {       // persistent runtime variables
     bool axis_flags[AXES];              // set true for axes participating in the move
     float target[AXES];                 // final target for bf (used to correct rounding errors)
     float position[AXES];               // current move position
+    float rollover[AXES];               ////## whole turns taken out of position[] (degrees): as reported = position + rollover
     float waypoint[SECTIONS][AXES];     // head/body/tail endpoints for correction
 
     float target_steps[MOTORS];         // current MR target (absolute target as steps)
@@ -526,6 +531,7 @@ typedef struct mpPlanner {              // common variables for a planner contex
 
     // planner position
     float position[AXES];               // final move position for planning purposes
+    float rollover_pending[AXES];       ////## roll-over taken out of position[] and not yet given to a block to carry
 
     // timing variables
     float run_time_remaining;           // time left in runtime (including running block)
@@ -649,6 +655,10 @@ bool mp_free_run_buffer(void)  HOT_FUNC;
 void mp_zero_segment_velocity(void);                    // getters and setters...
 float mp_get_runtime_velocity(void);
 float mp_get_runtime_absolute_position(mpPlannerRuntime_t *_mr, uint8_t axis);
+float mp_get_runtime_external_position(uint8_t axis);
+void mp_rollover_planner(const uint8_t axis, const float shift);
+void mp_rollover_runtime(mpBuf_t *bf) HOT_FUNC;
+void mp_runtime_to_planner_frame(float position[]);
 float mp_get_runtime_display_position(uint8_t axis);
 void mp_set_runtime_display_offset(float offset[]);
 bool mp_get_runtime_busy(void);

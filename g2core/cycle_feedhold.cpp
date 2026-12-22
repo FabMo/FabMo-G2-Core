@@ -784,6 +784,8 @@ void _enter_p2()
     copy_vector(cm2.gmx.position, mr1.position);
     copy_vector(mp2.position, mr1.position);
     copy_vector(mr2.position, mr1.position);
+    copy_vector(cm2.rollover, mr1.rollover);    ////## rotary roll-over goes with the positions it was taken out of.
+    copy_vector(mr2.rollover, mr1.rollover);    //    (p2 never rolls over itself, so nothing to bring back on exit)
 
     // Keep P2 runtime reporting consistent with P1 immediately on entry.
     // Without this, hold:8 status reports can use zero/incorrect display
@@ -821,6 +823,7 @@ void _check_motion_stopped()
         // If the buffer is already empty there's nothing to discard.
         if ((cm->hold_type == FEEDHOLD_TYPE_SKIP) || (bf->buffer_state == MP_BUFFER_EMPTY)) {
             copy_vector(mp->position, mr->position);    // update planner position to the final runtime position
+            mp_runtime_to_planner_frame(mp->position);  ////## (rotary roll-over still waiting in the queue)
             if (mp_get_run_buffer()) {
                 mp_free_run_buffer();                   // advance to next block, discarding the rest of the move
             }

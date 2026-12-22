@@ -81,6 +81,13 @@ struct KinematicsBase {
     //  No position changes. Return false if the kinematics cannot do it (nothing is rebased then).
     //  See mp_rebase_steps().
     virtual bool rebase_steps(const float step_shift[motors]) { return false; }
+
+    ////## Rotary roll-over (see "Rotary roll-over" in canonical_machine.cpp). The position of a
+    //  joint has been renumbered to new_position with nothing moving: from here on,
+    //  inverse_kinematics() given new_position must return the steps the motors are at now
+    //  (step_position[]). Roll-over is only ever started if supports_rollover() is true.
+    virtual bool supports_rollover() { return false; }
+    virtual void rollover_joint(const uint8_t joint, const float new_position, const float step_position[motors]) {}
 };
 
 extern KinematicsBase<AXES, MOTORS> *kn;

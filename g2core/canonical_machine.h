@@ -250,6 +250,18 @@ typedef struct cmArc {                      // planner and runtime variables for
     magic_t magic_end;
 } cmArc_t;
 
+////## Rotary roll-over - see "Rotary roll-over" in canonical_machine.cpp
+//    A rotary axis (A, B or C in rotary or radius mode) is renumbered by whole turns once a move
+//    would take it further than ROTARY_ROLLOVER_LIMIT degrees from zero, internally only.
+//    Set ROTARY_ROLLOVER_ENABLED to false to build without it (positions then grow as before).
+#ifndef ROTARY_ROLLOVER_ENABLED
+#define ROTARY_ROLLOVER_ENABLED     true
+#endif
+#ifndef ROTARY_ROLLOVER_LIMIT
+#define ROTARY_ROLLOVER_LIMIT       ((float)3600.0)     // 10 turns: a float still resolves 0.00025 degree here
+#endif
+#define ROTARY_ROLLOVER_TURN        ((float)360.0)
+
 typedef struct cmMachine {                  // struct to manage canonical machine globals and state
     magic_t magic_start;                    // magic number to test memory integrity
 
@@ -264,6 +276,8 @@ typedef struct cmMachine {                  // struct to manage canonical machin
 
     // Coordinate systems and offsets
     float coord_offset[COORDS+1][AXES];     // persistent coordinate offsets: absolute (G53) + G54,G55,G56,G57,G58,G59
+    float rollover[AXES];                   ////## whole turns (degrees) taken out of gmx.position of a rotary axis.
+                                            //    See "Rotary roll-over" in canonical_machine.cpp. Not a setting.
     float tool_offset[AXES];                // current tool offset
 
     // Axis settings
@@ -380,6 +394,8 @@ float cm_get_display_offset(const GCodeState_t *gcode_state, const uint8_t axis)
 void cm_set_display_offsets(GCodeState_t *gcode_state);
 float cm_get_display_position(const GCodeState_t *gcode_state, const uint8_t axis);
 float cm_get_absolute_position(const GCodeState_t *gcode_state, const uint8_t axis);
+float cm_get_rollover(const uint8_t axis);                                  ////## rotary roll-over
+void cm_rollover_to_external(float position[]);
 
 // Critical helpers
 void cm_update_model_position(void);
