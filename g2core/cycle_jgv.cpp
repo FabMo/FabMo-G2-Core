@@ -205,6 +205,13 @@ stat_t cm_set_jgvto(nvObj_t *nv)
 void cm_jgv_abort(void)
 {
     if (!jgv.active) return;
+    // Only end the cycle on the primary machine. During a feedhold the global
+    // cm points at the secondary machine (cm2, a copy of cm1 made on hold
+    // entry), and a flush of the secondary planner comes through here too.
+    // Ending the cycle there would clear jgv.active but leave cm1 in
+    // CYCLE_JGV with nothing left to end it. The flush or job kill that ends
+    // the hold switches back to cm1 first and aborts the jog then.
+    if (cm != &cm1) return;
     for (uint8_t a = 0; a < AXES; a++) {
         jgv.v_target[a]  = 0;
         jgv.v_current[a] = 0;
@@ -223,7 +230,28 @@ void cm_jgv_abort(void)
 stat_t cm_jgv_callback(void)
 {
     if (!jgv.active) {
+        // Self-heal the other way round: the cycle bookkeeping says we are
+        // done but the primary machine still says CYCLE_JGV. Nothing else
+        // ends that cycle (program end leaves a canned cycle alone), so the
+        // machine would report stat 10 forever and M30 would never give
+        // stat 4. End it here.
+        if ((cm == &cm1) && (cm1.cycle_type == CYCLE_JGV) && (cm1.hold_state == FEEDHOLD_OFF)) {
+            cm_canned_cycle_end();
+            sr_request_status_report(SR_REQUEST_IMMEDIATE);
+        }
         return (STAT_NOOP);
+    }
+    // Stand still during a feedhold. From hold entry until the hold is ended
+    // the global cm may point at the secondary machine (cm2), which starts as
+    // a copy of cm1 and so also says CYCLE_JGV. Running the cycle there
+    // queued jog segments into the hold's planner and, once the jog had
+    // ramped down, ended the cycle on cm2 only: jgv.active went false while
+    // cm1 stayed in CYCLE_JGV. The flush / job kill that followed then found
+    // nothing to abort, and the machine sat at stat 10 (jog) with no way out.
+    // The hold ends by a flush or job kill (cm_jgv_abort ends the cycle on
+    // cm1) or by a resume (the cycle carries on here and ramps down).
+    if ((cm != &cm1) || (cm1.hold_state != FEEDHOLD_OFF)) {
+        return (STAT_EAGAIN);
     }
     // Self-heal: if our cycle_type was clobbered by another path (a homing or
     // probing cycle starting, cm_canned_cycle_end being called from somewhere
