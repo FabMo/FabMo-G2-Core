@@ -292,6 +292,115 @@ void mp_set_steps_to_runtime_position()
 
 
 /***********************************************************************************
+ * mp_rollover_planner()         - renumber the planner position of a rotary axis
+ * mp_rollover_runtime()         - renumber the runtime position as the block carrying it starts
+ * mp_runtime_to_planner_frame() - express a runtime position in the planner's numbering
+ *
+ *  ////## The planner and runtime halves of rotary roll-over. See "Rotary roll-over" in
+ *  canonical_machine.cpp for what it is for and the rules it keeps.
+ *
+ *  mp_rollover_planner() is called by the canonical machine as a move comes in: the planner
+ *  position comes down by shift (whole turns, in degrees) and the shift is held as pending
+ *  until mp_aline() queues a block to carry it.
+ *
+ *  mp_rollover_runtime() is called with a block as it starts to run. The runtime position
+ *  comes down by the block's shift, the shift is added to mr->rollover so that the position
+ *  as reported does not change, and the kinematics are told so the motors stay exactly where
+ *  they are. The block's shift is zeroed as it is applied: a block is set up again after a
+ *  feedhold, and must not shift twice. It is also called when a block is discarded, so a
+ *  shift is never lost with a block that did not get to start.
+ *
+ *  mp_runtime_to_planner_frame() - the runtime lags the planner by the shifts still waiting
+ *  in the queue, so a runtime position copied into the planner has to be brought forward by
+ *  the difference. (No difference, and no change, unless a shift is waiting.)
+ */
+
+void mp_rollover_planner(const uint8_t axis, const float shift)
+{
+    mp->position[axis] -= shift;
+    mp->rollover_pending[axis] += shift;
+}
+
+void mp_rollover_runtime(mpBuf_t *bf)
+{
+    for (uint8_t axis = AXIS_A; axis <= AXIS_C; axis++) {
+        float shift = bf->rollover[axis];
+        if (fp_ZERO(shift)) {
+            continue;
+        }
+        bf->rollover[axis] = 0;
+        mr->position[axis] -= shift;
+        mr->rollover[axis] += shift;
+        // target_steps is where the last segment left the motors: the step count for mr->position
+        kn->rollover_joint(axis, mr->position[axis], mr->target_steps);
+    }
+}
+
+void mp_runtime_to_planner_frame(float position[])
+{
+    for (uint8_t axis = AXIS_A; axis <= AXIS_C; axis++) {
+        position[axis] += (mr->rollover[axis] - cm->rollover[axis]);
+    }
+}
+
+/***********************************************************************************
+ * mp_rebase_steps() - keep step counts small enough for a 32-bit float to hold exactly
+ *
+ *  ////## The step counts in mr (target, position, commanded, encoder) are absolute counts
+ *  held as floats, and each segment's travel is the difference of two of them. A float names
+ *  every step only up to 2^24 (16.7 million). A linear axis never gets near that, but a rotary
+ *  axis that keeps turning one way does: at 35 million steps a segment that should be 2.8
+ *  steps comes out as 0 or 4, and motion is rough. Setting the position (G28.3) does not help,
+ *  because the count is of steps actually run since power-up.
+ *
+ *  So once a motor's count passes STEP_REBASE_LIMIT the same whole number of steps is taken
+ *  out of every place that count is held:
+ *     - the four step vectors in BOTH runtimes (the one not running is picked up again, as
+ *       is, when a feedhold ends - it must not be left behind)
+ *     - the encoder count as read (en_rebase_encoder)
+ *     - the kinematics offset, so the next target computed comes out smaller by the same amount
+ *  Every difference between these (travel, following error) is unchanged, so nothing moves and
+ *  no step is gained or lost. Called once per segment, after that segment's differences have
+ *  been taken; the cost when there is nothing to do is one compare per motor.
+ *
+ *  If the kinematics cannot shift its offset (rebase_steps() returns false) nothing is done.
+ */
+
+void mp_rebase_steps()
+{
+    float step_shift[MOTORS];
+    bool needed = false;
+
+    for (uint8_t m=0; m<MOTORS; m++) {
+        step_shift[m] = 0;
+        if (fabs(mr->target_steps[m]) > STEP_REBASE_LIMIT) {
+            step_shift[m] = (float)((int32_t)mr->target_steps[m]);  // whole steps only
+            needed = true;
+        }
+    }
+    if (!needed) {
+        return;
+    }
+    if (!kn->rebase_steps(step_shift)) {
+        return;                                                     // these kinematics do not support it
+    }
+    for (uint8_t m=0; m<MOTORS; m++) {
+        if (fp_ZERO(step_shift[m])) {
+            continue;
+        }
+        en_rebase_encoder(m, (int32_t)step_shift[m]);
+        mr1.target_steps[m]    -= step_shift[m];
+        mr1.position_steps[m]  -= step_shift[m];
+        mr1.commanded_steps[m] -= step_shift[m];
+        mr1.encoder_steps[m]   -= step_shift[m];
+        mr2.target_steps[m]    -= step_shift[m];
+        mr2.position_steps[m]  -= step_shift[m];
+        mr2.commanded_steps[m] -= step_shift[m];
+        mr2.encoder_steps[m]   -= step_shift[m];
+    }
+}
+
+/***********************************************************************************
  * mp_set_target_steps() - set target steps and prep the steppers
  *
  *  This function used to be a portion of _exec_aline_segment().
@@ -318,6 +427,7 @@ stat_t mp_set_target_steps(const float target_steps[MOTORS])
         mr->encoder_steps[m] = en_read_encoder(m);           // get current encoder position (time aligns to commanded_steps)
         mr->following_error[m] = mr->encoder_steps[m] - mr->commanded_steps[m];
     }
+    mp_rebase_steps();          ////## keep the step counts small enough to stay exact (after the differences are taken)
 
     return st_prep_line(mr->segment_velocity, mr->target_velocity, mp_travel_steps, mr->following_error, mr->segment_time);
 }
@@ -339,6 +449,7 @@ stat_t mp_set_target_steps(const float target_steps[MOTORS], const float start_v
         mr->encoder_steps[m] = en_read_encoder(m);           // get current encoder position (time aligns to commanded_steps)
         mr->following_error[m] = mr->encoder_steps[m] - mr->commanded_steps[m];
     }
+    mp_rebase_steps();          ////## keep the step counts small enough to stay exact (after the differences are taken)
 
     return st_prep_line(start_velocities, end_velocities, mp_travel_steps, mr->following_error, mr->segment_time);
 }
@@ -924,6 +1035,7 @@ bool mp_free_run_buffer()           // EMPTY current run buffer & advance to the
 
     _audit_buffers();               // DIAGNOSTIC audit for buffer chain integrity (only runs in DEBUG mode)
     q->r = q->r->nx;                // advance to next run buffer first...
+    mp_rollover_runtime(r_now);     ////## a roll-over this block was carrying and never applied must not be lost with it
     _clear_buffer(r_now);           // ... then clear out the old buffer (& set MP_BUFFER_EMPTY)
 //    r_now->buffer_state = MP_BUFFER_EMPTY; //... then mark the buffer empty while preserving content for debug inspection
     q->buffers_available++;

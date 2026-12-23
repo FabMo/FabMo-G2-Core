@@ -436,6 +436,10 @@ stat_t mp_exec_aline(mpBuf_t *bf)
         debug_trap_if_true((mr->r->exit_velocity > mr->r->cruise_velocity),
             "mp_exec_aline() mr->exit_velocity > mr->r->cruise_velocity");
 
+        ////## Rotary roll-over: this block was planned in a new numbering of the rotary axis.
+        //    Change the runtime position over to it before anything is computed from it.
+        mp_rollover_runtime(bf);
+
         // Start a new move by setting up the runtime singleton (mr)
         memcpy(&mr->gm, &(bf->gm), sizeof(GCodeState_t));   // copy in the gcode model state
         bf->block_state = BLOCK_ACTIVE;                     // note that this buffer is running
@@ -1050,6 +1054,7 @@ static stat_t _exec_aline_feedhold(mpBuf_t *bf)
             // HALT keeps the block (like SCRAM) so Resume can continue from the stopped position.
             if (cm->hold_type == FEEDHOLD_TYPE_SKIP) {
                 copy_vector(mp->position, mr->position);    // update planner position to the final runtime position
+                mp_runtime_to_planner_frame(mp->position);  ////## (rotary roll-over still waiting in the queue)
                 mp_free_run_buffer();                       // advance to next block, discarding the rest of the move
             }
 
@@ -1060,6 +1065,7 @@ static stat_t _exec_aline_feedhold(mpBuf_t *bf)
                 // If length ~= 0 it's because the deceleration was exact. Handle this exception to avoid planning errors
                 if (bf->length < EPSILON4) {
                     copy_vector(mp->position, mr->position);// update planner position to the final runtime position
+                    mp_runtime_to_planner_frame(mp->position);  ////## (rotary roll-over still waiting in the queue)
                     mp_free_run_buffer();                   // advance to next block, discarding the zero-length move
                 } else {
                     // Restore the original motion profile and recompute cached jerk values for

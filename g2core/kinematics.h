@@ -75,6 +75,19 @@ struct KinematicsBase {
 
     // sync any external sensors with the current step position
     virtual void sync_encoders(const float step_position[motors], const float position[axes]);
+
+    ////## Take step_shift[motor] (whole steps) out of the step count of each motor: after this
+    //  inverse_kinematics() must return steps[motor] smaller by that amount for the same target.
+    //  No position changes. Return false if the kinematics cannot do it (nothing is rebased then).
+    //  See mp_rebase_steps().
+    virtual bool rebase_steps(const float step_shift[motors]) { return false; }
+
+    ////## Rotary roll-over (see "Rotary roll-over" in canonical_machine.cpp). The position of a
+    //  joint has been renumbered to new_position with nothing moving: from here on,
+    //  inverse_kinematics() given new_position must return the steps the motors are at now
+    //  (step_position[]). Roll-over is only ever started if supports_rollover() is true.
+    virtual bool supports_rollover() { return false; }
+    virtual void rollover_joint(const uint8_t joint, const float new_position, const float step_position[motors]) {}
 };
 
 extern KinematicsBase<AXES, MOTORS> *kn;

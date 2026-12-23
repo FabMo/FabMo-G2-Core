@@ -621,7 +621,7 @@ float cm_get_display_position(const GCodeState_t *gcode_state, const uint8_t axi
     float position;
 
     if (gcode_state == MODEL) {
-        position = cm->gmx.position[axis] - cm_get_display_offset(MODEL, axis);
+        position = (cm->gmx.position[axis] + cm->rollover[axis]) - cm_get_display_offset(MODEL, axis);  ////## roll-over put back
     } else {
         position = mp_get_runtime_display_position(axis);
     }
@@ -643,9 +643,80 @@ float cm_get_display_position(const GCodeState_t *gcode_state, const uint8_t axi
 float cm_get_absolute_position(const GCodeState_t *gcode_state, const uint8_t axis)
 {
     if (gcode_state == MODEL) {
-        return (cm->gmx.position[axis]);
+        return (cm->gmx.position[axis] + cm->rollover[axis]);   ////## roll-over put back
     }
-    return (mp_get_runtime_absolute_position(mr, axis));
+    return (mp_get_runtime_external_position(axis));            ////## ditto, for the runtime
+}
+
+/****************************************************************************************
+ * Rotary roll-over
+ *
+ *  ////## WHY. Positions are 32-bit floats and everything is planned in machine coordinates.
+ *  A float holds about 7 digits, so the further an axis is from zero the coarser it gets: at
+ *  131,000 degrees it resolves only 1/64 degree. A linear axis never gets far from zero. A
+ *  rotary axis doing wrapped work just keeps going, and at that point segment targets land
+ *  several steps apart, small moves vanish, and the motion is rough. (The other half of the
+ *  problem, the step counts themselves, is handled by mp_rebase_steps().)
+ *
+ *  WHAT. A rotary axis is renumbered by whole turns so that it is never worked far from zero:
+ *  when a move comes in that would take A, B or C beyond ROTARY_ROLLOVER_LIMIT, the nearest
+ *  number of whole turns below its target is taken out of the model position, the planner
+ *  position and the target of that move. The amount taken out is kept (rollover[]), and is
+ *  put back wherever a position leaves the firmware. From outside nothing has changed:
+ *  commands still count total degrees, mpo/pos still report total degrees, offsets are not
+ *  touched. Inside, the planner and runtime only ever see a few turns.
+ *
+ *  It does not stop or slow the motion. The move that triggers it is planned in the new
+ *  numbering and carries the shift in its buffer (bf->rollover); the runtime changes over
+ *  as that block starts, between two segments (mp_rollover_runtime), and tells the
+ *  kinematics so that the step position is continuous.
+ *
+ *  THE RULES this keeps:
+ *    - Internal (less roll-over): cm->gmx.position, cm->gm.target, mp->position, bf->gm.target,
+ *      mr->position / target / waypoints, everything in the kinematics.
+ *    - External (roll-over put back): targets arriving at cm_set_model_target(), and anything
+ *      returned by cm_get_absolute_position() / cm_get_display_position() or stored for later
+ *      use as a target (G28.1/G30.1 positions, probe targets and results, G10 L20, G92).
+ *    - The model (cm->rollover) runs ahead of the runtime (mr->rollover) by the shifts still
+ *      in the queue. They are brought back together whenever the model is re-synchronized
+ *      to the runtime (cm_reset_position_to_absolute_position).
+ *    - Setting a position (G28.3, homing) clears the roll-over of that axis.
+ *    - Only the primary planner rolls over. Moves made during a feedhold (p2) are short, and
+ *      the two planners share one set of kinematics.
+ *
+ *  cm_get_rollover()          - roll-over of an axis in the active model
+ *  cm_rollover_to_external()  - put roll-over back into a vector of model positions
+ *  _rollover_rotary_target()  - the trigger; call after cm_set_model_target(), before mp_aline()
+ */
+
+float cm_get_rollover(const uint8_t axis) { return (cm->rollover[axis]); }
+
+void cm_rollover_to_external(float position[])
+{
+    for (uint8_t axis = AXIS_A; axis <= AXIS_C; axis++) {
+        position[axis] += cm->rollover[axis];
+    }
+}
+
+static void _rollover_rotary_target()
+{
+    if (!ROTARY_ROLLOVER_ENABLED || (cm != &cm1) || !kn->supports_rollover()) {
+        return;
+    }
+    for (uint8_t axis = AXIS_A; axis <= AXIS_C; axis++) {
+        if ((cm->a[axis].axis_mode != AXIS_STANDARD) && (cm->a[axis].axis_mode != AXIS_RADIUS)) {
+            continue;                                       // not turning in degrees
+        }
+        if (fabs(cm->gm.target[axis]) <= ROTARY_ROLLOVER_LIMIT) {
+            continue;
+        }
+        // whole turns below the target (toward zero), so the target ends up within one turn of zero
+        float shift = ROTARY_ROLLOVER_TURN * (float)((int32_t)(cm->gm.target[axis] / ROTARY_ROLLOVER_TURN));
+        cm->gm.target[axis]    -= shift;
+        cm->gmx.position[axis] -= shift;
+        cm->rollover[axis]     += shift;
+        mp_rollover_planner(axis, shift);                   // planner position, and a block to carry it to the runtime
+    }
 }
 
 /****************************************************************************************
@@ -926,7 +997,9 @@ void cm_set_model_target(const float target[], const bool flags[])
 #endif // MARLIN_COMPAT_ENABLED
 
             if (cm->gm.distance_mode == ABSOLUTE_DISTANCE_MODE) {
-                cm->gm.target[axis] = tmp + cm_get_combined_offset(axis); // sacidu93's fix to Issue #22
+                ////## the target arrives in total degrees: take the roll-over out first (two large,
+                //    close numbers: exact), then add the offset. No roll-over, no change.
+                cm->gm.target[axis] = (tmp - cm->rollover[axis]) + cm_get_combined_offset(axis); // sacidu93's fix to Issue #22
             }
             else {
                 cm->gm.target[axis] += tmp;
@@ -968,10 +1041,11 @@ stat_t cm_test_soft_limits(const float target[])
             if (fabs(cm->a[axis].travel_min) > DISABLE_SOFT_LIMIT) { continue; }     // skip min test if disabled
             if (fabs(cm->a[axis].travel_max) > DISABLE_SOFT_LIMIT) { continue; }     // skip max test if disabled
 
-            if (target[axis] < cm->a[axis].travel_min) {
+            float limit_target = target[axis] + cm->rollover[axis];     ////## limits are in total degrees
+            if (limit_target < cm->a[axis].travel_min) {
                 return (_finalize_soft_limits(STAT_SOFT_LIMIT_EXCEEDED_XMIN + 2*axis));
             }
-            if (target[axis] > cm->a[axis].travel_max) {
+            if (limit_target > cm->a[axis].travel_max) {
                 return (_finalize_soft_limits(STAT_SOFT_LIMIT_EXCEEDED_XMAX + 2*axis));
             }
         }
@@ -1061,7 +1135,7 @@ stat_t cm_set_g10_data(const uint8_t P_word, const bool P_flag,
                     // Should L20 take into account G92 offsets?
                     if ((axis >= AXIS_A) && (cm->a[axis].axis_mode != AXIS_INHIBITED)) {
                         // For rotary axes: subtract the offset (in degrees) from current position
-                        cm->coord_offset[P_word][axis] = cm->gmx.position[axis] - offset[axis];
+                        cm->coord_offset[P_word][axis] = (cm->gmx.position[axis] + cm->rollover[axis]) - offset[axis];  ////## roll-over put back
                     } else {
                         cm->coord_offset[P_word][axis] = cm->gmx.position[axis] -
                             _to_millimeters(offset[axis]) -
@@ -1088,7 +1162,7 @@ stat_t cm_set_g10_data(const uint8_t P_word, const bool P_flag,
                 } else {  // L10
                     if ((axis >= AXIS_A) && (cm->a[axis].axis_mode != AXIS_INHIBITED)) {
                         tt.tt_offset[P_word][axis] =
-                            cm->gmx.position[axis] - offset[axis] -
+                            (cm->gmx.position[axis] + cm->rollover[axis]) - offset[axis] -     ////## roll-over put back
                             cm->coord_offset[cm->gm.coord_system][axis] -
                             (cm->gmx.g92_offset[axis] * cm->gmx.g92_offset_enable);
                     } else {
@@ -1183,7 +1257,7 @@ stat_t cm_set_coord_system(const uint8_t coord_system)  // set coordinate system
  *  TODO: Turn this into a queued command so it executes from the planner
  */
 
-void cm_set_position_by_axis(const uint8_t axis, const float position)
+static void _set_position_by_axis(const uint8_t axis, const float position)
 {
     cm->gmx.position[axis] = position;
     cm->gm.target[axis] = position;
@@ -1192,11 +1266,24 @@ void cm_set_position_by_axis(const uint8_t axis, const float position)
     mp_set_steps_to_runtime_position();
 }
 
+////## A position given from outside is the whole position: the axis has no roll-over after it.
+void cm_set_position_by_axis(const uint8_t axis, const float position)
+{
+    cm->rollover[axis] = 0;
+    mr->rollover[axis] = 0;
+    mp->rollover_pending[axis] = 0;
+    _set_position_by_axis(axis, position);
+}
+
+////## Model and planner are set to the runtime's own (internal) position, so they take the
+//    runtime's roll-over too. Any roll-over that was waiting in the queue went with the queue.
 void cm_reset_position_to_absolute_position(cmMachine_t *_cm)
 {
     mpPlanner_t *_mp = (mpPlanner_t *)_cm->mp;
     for (uint8_t axis = AXIS_X; axis < AXES; axis++) {
-        cm_set_position_by_axis(axis, mp_get_runtime_absolute_position(_mp->mr, axis));
+        _set_position_by_axis(axis, mp_get_runtime_absolute_position(_mp->mr, axis));
+        _cm->rollover[axis] = _mp->mr->rollover[axis];
+        _mp->rollover_pending[axis] = 0;
     }
 }
 
@@ -1218,6 +1305,7 @@ static void _exec_absolute_origin(float *value, bool *flag)
     for (uint8_t axis = AXIS_X; axis < AXES; axis++) {
         if (flag[axis]) {
             mp_set_runtime_position(axis, value[axis]);
+            mr->rollover[axis] = 0;    ////## the position given is the whole position
             cm->homed[axis] = true;    // G28.3 is not considered homed until you get here
         }
     }
@@ -1240,6 +1328,8 @@ stat_t cm_set_absolute_origin(const float origin[], bool flag[])
             cm->gmx.position[axis] = value[axis];           // set model position
             cm->gm.target[axis] = value[axis];              // reset model target
             mp_set_planner_position(axis, value[axis]);     // set mm position
+            cm->rollover[axis] = 0;                         ////## the position given is the whole position
+            mp->rollover_pending[axis] = 0;
          }
     }
     mp_queue_command(_exec_absolute_origin, value, flag);
@@ -1262,7 +1352,7 @@ stat_t cm_set_g92_offsets(const float offset[], const bool flag[])
     cm->gmx.g92_offset_enable = true;
     for (uint8_t axis = AXIS_X; axis < AXES; axis++) {
         if (flag[axis]) {
-            cm->gmx.g92_offset[axis] = cm->gmx.position[axis] -
+            cm->gmx.g92_offset[axis] = (cm->gmx.position[axis] + cm->rollover[axis]) -     ////## roll-over put back
                                        cm->coord_offset[cm->gm.coord_system][axis] -
                                        cm->tool_offset[axis] -
                                        _to_millimeters(offset[axis]);
@@ -1348,6 +1438,7 @@ stat_t cm_straight_traverse_mm(const float *target, const bool *flags, const cmM
     }
     cm_set_model_target(target, flags);
     ritorno(cm_test_soft_limits(cm->gm.target));  // test soft limits; exit if thrown
+    _rollover_rotary_target();                    ////## keep rotary axes numbered near zero (does not affect the motion)
     cm_set_display_offsets(MODEL);                // capture the fully resolved offsets to the state
     cm_cycle_start();                             // required here for homing & other cycles
     stat_t status = mp_aline(MODEL);              // send the move to the planner
@@ -1440,6 +1531,7 @@ stat_t _goto_stored_position_mm(const float stored_position[],     // always in 
 stat_t cm_set_g28_position(void)
 {
     copy_vector(cm->gmx.g28_position, cm->gmx.position);    // in MM and machine coordinates
+    cm_rollover_to_external(cm->gmx.g28_position);          ////## stored as it will be asked for
     return (STAT_OK);
 }
 
@@ -1451,6 +1543,7 @@ stat_t cm_goto_g28_position(const float target[], const bool flags[])
 stat_t cm_set_g30_position(void)
 {
     copy_vector(cm->gmx.g30_position, cm->gmx.position);    // in MM and machine coordinates
+    cm_rollover_to_external(cm->gmx.g30_position);          ////## stored as it will be asked for
     return (STAT_OK);
 }
 
@@ -1573,6 +1666,7 @@ stat_t cm_straight_feed_mm(const float *target, const bool *flags, const cmMotio
 
     cm_set_model_target(target, flags);
     ritorno(cm_test_soft_limits(cm->gm.target));  // test soft limits; exit if thrown
+    _rollover_rotary_target();                    ////## keep rotary axes numbered near zero (does not affect the motion)
     cm_set_display_offsets(MODEL);                // capture the fully resolved offsets to the state
     cm_cycle_start();                             // required for homing & other cycles
     stat_t status = mp_aline(MODEL);              // send the move to the planner

@@ -245,6 +245,12 @@ typedef enum {                      // code blocks for planning and trapezoid ge
 #ifndef MIN_SEGMENT_MS                                  // boards can override this value in hardware.h
 #define MIN_SEGMENT_MS              ((float)0.75)       // minimum segment milliseconds
 #endif
+////## Step count (per motor) past which the count is rebased toward zero - see mp_rebase_steps().
+//    2^20: a 32-bit float still resolves 1/16 step here. No ShopBot linear axis gets this far.
+#ifndef STEP_REBASE_LIMIT
+#define STEP_REBASE_LIMIT           ((float)1048576.0)
+#endif
+
 #define NOM_SEGMENT_MS              ((float)MIN_SEGMENT_MS*2.0)        // nominal segment ms (at LEAST MIN_SEGMENT_MS * 2)
 #define MIN_BLOCK_MS                ((float)MIN_SEGMENT_MS*2.0)        // minimum block (whole move) milliseconds
 #define BLOCK_TIMEOUT_MS            ((float)30.0)       // MS before deciding there are no new blocks arriving
@@ -377,6 +383,9 @@ struct mpBuf_t { // mpBuf_t
     float sqrt_j;                       // sqrt(jM) used for planning (computed and cached)
     float q_recip_2_sqrt_j;             // (q/(2 sqrt(jM))) where q = (sqrt(10)/(3^(1/4))), used in length computations (computed and cached)
 
+    float rollover[AXES];               ////## degrees (whole turns) to take out of the runtime position of a rotary
+                                        //    axis as this block starts - see "Rotary roll-over" in canonical_machine.cpp
+
     GCodeState_t gm;                    // Gcode model state - passed from model, used by planner and runtime
 
     // clears the above structure
@@ -402,6 +411,7 @@ struct mpBuf_t { // mpBuf_t
             junction_unit[i] = 0;
             junction_length_since = 0;
             axis_flags[i] = 0;
+            rollover[i] = 0;
         }
         plannable = false;
         length = 0.0;
@@ -464,6 +474,7 @@ typedef struct mpPlannerRuntime {       // persistent runtime variables
     bool axis_flags[AXES];              // set true for axes participating in the move
     float target[AXES];                 // final target for bf (used to correct rounding errors)
     float position[AXES];               // current move position
+    float rollover[AXES];               ////## whole turns taken out of position[] (degrees): as reported = position + rollover
     float waypoint[SECTIONS][AXES];     // head/body/tail endpoints for correction
 
     float target_steps[MOTORS];         // current MR target (absolute target as steps)
@@ -520,6 +531,7 @@ typedef struct mpPlanner {              // common variables for a planner contex
 
     // planner position
     float position[AXES];               // final move position for planning purposes
+    float rollover_pending[AXES];       ////## roll-over taken out of position[] and not yet given to a block to carry
 
     // timing variables
     float run_time_remaining;           // time left in runtime (including running block)
@@ -592,6 +604,7 @@ void mp_halt_runtime(void);
 void mp_set_planner_position(uint8_t axis, const float position);
 void mp_set_runtime_position(uint8_t axis, const float position);
 void mp_set_steps_to_runtime_position(void);
+void mp_rebase_steps(void) HOT_FUNC;
 stat_t mp_set_target_steps(const float target_steps[]) HOT_FUNC;
 stat_t mp_set_target_steps(const float target_steps[MOTORS], const float start_velocities[MOTORS], const float end_velocities[MOTORS], const float segment_time) HOT_FUNC;
 
@@ -642,6 +655,10 @@ bool mp_free_run_buffer(void)  HOT_FUNC;
 void mp_zero_segment_velocity(void);                    // getters and setters...
 float mp_get_runtime_velocity(void);
 float mp_get_runtime_absolute_position(mpPlannerRuntime_t *_mr, uint8_t axis);
+float mp_get_runtime_external_position(uint8_t axis);
+void mp_rollover_planner(const uint8_t axis, const float shift);
+void mp_rollover_runtime(mpBuf_t *bf) HOT_FUNC;
+void mp_runtime_to_planner_frame(float position[]);
 float mp_get_runtime_display_position(uint8_t axis);
 void mp_set_runtime_display_offset(float offset[]);
 bool mp_get_runtime_busy(void);

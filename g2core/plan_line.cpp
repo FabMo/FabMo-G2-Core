@@ -80,6 +80,22 @@ static void _set_bf_diagnostics(mpBuf_t* bf) {}
 void  mp_zero_segment_velocity() { mr->segment_velocity = 0; }
 float mp_get_runtime_velocity(void) { return (mr->segment_velocity); }
 float mp_get_runtime_absolute_position(mpPlannerRuntime_t *_mr, uint8_t axis) { return (_mr->position[axis]); }
+
+////## Runtime position of an axis as the outside world knows it: with the whole turns that
+//    roll-over has taken out put back (see "Rotary roll-over" in canonical_machine.cpp).
+//    mp_get_runtime_absolute_position() above stays the raw internal value - it is what the
+//    model and planner are re-synchronized from.
+//    The exec interrupt changes position and rollover together at the start of a block and can
+//    do so in the middle of this read, so read again if rollover changed underneath us.
+float mp_get_runtime_external_position(uint8_t axis)
+{
+    float rollover, position;
+    do {
+        rollover = mr->rollover[axis];
+        position = mr->position[axis];
+    } while (fp_NE(rollover, mr->rollover[axis]));
+    return (position + rollover);
+}
 void mp_set_runtime_display_offset(float offset[]) { copy_vector(mr->gm.display_offset, offset); }
 
 // We have to handle rotation - "rotate" by the transverse of the matrix to got "normal" coordinates
@@ -100,7 +116,8 @@ float mp_get_runtime_display_position(uint8_t axis) {
                mr->position[2] * cm->rotation_matrix[2][2] - cm->rotation_z_offset - mr->gm.display_offset[2];
     } else {
         // ABC, UVW, we don't rotate them
-        return (mr->position[axis] - mr->gm.display_offset[axis]);
+        ////## ...but ABC may have had whole turns rolled out of them
+        return (mp_get_runtime_external_position(axis) - mr->gm.display_offset[axis]);
     }
 }
 
@@ -285,6 +302,14 @@ stat_t mp_aline(GCodeState_t* _gm)
     }
     memcpy(&bf->gm, _gm, sizeof(GCodeState_t));
     copy_vector(bf->gm.target, target_rotated);         // copy the rotated target in place
+
+    ////## Any roll-over taken since the last block was queued rides on this block: mp->position
+    //    and this block's target are already in the new numbering, and the runtime changes over
+    //    as this block starts (mp_rollover_runtime).
+    for (uint8_t axis = AXIS_A; axis <= AXIS_C; axis++) {
+        bf->rollover[axis] = mp->rollover_pending[axis];
+        mp->rollover_pending[axis] = 0;
+    }
 
     // setup the buffer
     bf->bf_func = mp_exec_aline;                        // register the callback to the exec function

@@ -108,6 +108,7 @@ typedef struct enEncoder {          // one real or virtual encoder per controlle
     int8_t  step_sign;              // set to +1 or -1
     int16_t steps_run;              // + or - steps counted during stepper interrupt
     int32_t encoder_steps;          // counted encoder position	in steps
+    int32_t steps_rebased;          ////## whole steps taken out of the count as read (see en_rebase_encoder)
 } enEncoder_t;
 
 typedef struct enEncoders {
@@ -129,6 +130,7 @@ stat_t encoder_test_assertions(void);
 
 void en_set_encoder_steps(uint8_t motor, float steps);
 float en_read_encoder(uint8_t motor);
+void en_rebase_encoder(uint8_t motor, int32_t steps);
 
 void en_take_encoder_snapshot();
 float en_get_encoder_snapshot_steps(uint8_t motor);

@@ -459,7 +459,7 @@ static void _jgv_enter_cycle(void)
         jgv.dv_up[a]       = 0;
         float pos          = cm_get_absolute_position(RUNTIME, a);
         jgv.planned_pos[a] = pos;
-        mp_set_planner_position(a, pos);
+        mp_set_planner_position(a, pos - cm_get_rollover(a));  ////## planner holds rotary positions less roll-over
     }
     jgv.watchdog_tripped     = false;
     jgv.hard_stop_requested  = false;

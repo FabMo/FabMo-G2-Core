@@ -229,6 +229,7 @@ uint8_t cm_straight_probe_global(float target[], bool flags[], bool trip_sense, 
 
     cm_set_model_target(target_mm, flags);     // convert target to canonical form taking all offsets into account
     copy_vector(pb.target, cm->gm.target);  // cm_set_model_target() sets target in gm, move it to pb
+    cm_rollover_to_external(pb.target);     ////## ...as _probe_move() wants it: absolute machine coordinates
     copy_vector(pb.flags, flags);           // set axes involved in the move
 
      _prepare_for_probe();
@@ -355,7 +356,10 @@ static uint8_t _probing_start()
     cm_set_distance_mode(ABSOLUTE_DISTANCE_MODE);
 
     // Error if the probe target is too close to the current position
-    if (get_axis_vector_length(cm->gmx.position, pb.target) < MINIMUM_PROBE_TRAVEL) {
+    float model_position[AXES];             ////## compare like with like: both with roll-over put back
+    copy_vector(model_position, cm->gmx.position);
+    cm_rollover_to_external(model_position);
+    if (get_axis_vector_length(model_position, pb.target) < MINIMUM_PROBE_TRAVEL) {
         return(_probing_exception_exit(STAT_PROBE_TRAVEL_TOO_SMALL));
     }
 
@@ -389,6 +393,9 @@ static stat_t _probing_backoff()
         cm->probe_state[0] = PROBE_SUCCEEDED;
         float contact_position[AXES];
         kn_forward_kinematics(en_get_encoder_snapshot_vector(), contact_position);
+        for (uint8_t axis = AXIS_A; axis <= AXIS_C; axis++) {   ////## a runtime position: put its roll-over back
+            contact_position[axis] += mr->rollover[axis];
+        }
         _probe_move(contact_position, pb.flags);   // NB: feed rate is the same as the probe move
     } else {
         cm->probe_state[0] = PROBE_FAILED;
